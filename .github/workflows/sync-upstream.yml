@@ -1,0 +1,63 @@
+name: Sync upstream and keep custom commits on top
+
+# Rebases the fork's custom commits onto the upstream main every day.
+# Custom commits (the SNI spoof PR and the workflows) stay on top of upstream.
+on:
+  schedule:
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Rebase custom commits onto upstream
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Rebase onto upstream main
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/Openwrt-Passwall/openwrt-passwall2.git
+          git fetch --no-tags upstream main
+
+          BEFORE=$(git rev-parse HEAD)
+          UPSTREAM=$(git rev-parse upstream/main)
+          echo "fork main:     $BEFORE"
+          echo "upstream main: $UPSTREAM"
+
+          custom=$(git rev-list --count upstream/main..HEAD)
+          echo "custom commits on top of upstream: $custom"
+
+          if git merge-base --is-ancestor upstream/main HEAD && [ "$custom" -gt 0 ]; then
+            echo "Already up to date with upstream; custom commits are on top."
+            exit 0
+          fi
+
+          if ! git rebase upstream/main; then
+            git rebase --abort || true
+            echo "::error::Rebase onto upstream main has conflicts. Resolve them manually in the fork."
+            exit 1
+          fi
+
+          AFTER=$(git rev-parse HEAD)
+          if [ "$BEFORE" = "$AFTER" ]; then
+            echo "No change."
+            exit 0
+          fi
+
+          git push origin "HEAD:main" --force-with-lease="main:$BEFORE"
+          echo "Pushed $AFTER"
